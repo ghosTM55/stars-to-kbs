@@ -61,6 +61,24 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(content)
+    tmp.replace(path)
+
+
+def _prune_stale_batches(work_dir: Path, keep_names: set[str]) -> None:
+    """Remove leftover batch-* files from previous runs with more batches."""
+    if not work_dir.exists():
+        return
+    for suffix in (".summary.md", ".prompt.md", ".manifest.json"):
+        for path in work_dir.glob(f"batch-*{suffix}"):
+            batch_name = path.name[: -len(suffix)]
+            if batch_name not in keep_names:
+                path.unlink(missing_ok=True)
+
+
 def cmd_summarize(args: argparse.Namespace) -> int:
     config = Config.load(args.config)
     repos = load_repos(Path(args.input) if args.input else cache_path(config))
@@ -69,16 +87,19 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     runner = AgentRunner(provider, config.output.work_dir, timeout_seconds=config.agent.timeout_seconds)
 
     outputs: list[str] = []
+    batch_names: set[str] = set()
     for start in range(0, len(repos), batch_size):
         batch = repos[start:start + batch_size]
         batch_name = f"batch-{start // batch_size + 1:03d}"
+        batch_names.add(batch_name)
         prompt = render_prompt_payload(batch, config.agent.language)
         outputs.append(runner.summarize(prompt, batch_name, batch, use_cache=args.resume))
 
+    _prune_stale_batches(config.output.work_dir, batch_names)
+
     combined = "\n\n---\n\n".join(output.strip() for output in outputs if output.strip())
     out = batch_summaries_path(config)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(combined)
+    _atomic_write_text(out, combined)
     print(f"Wrote batch summaries -> {out}")
     return 0
 
@@ -105,8 +126,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
         merged = runner.summarize(prompt, "merged", repos, use_cache=args.resume)
 
     out = Path(args.output) if args.output else summary_path(config)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(merged.strip() + "\n")
+    _atomic_write_text(out, merged.strip() + "\n")
     print(f"Wrote merged summary -> {out}")
     return 0
 
@@ -135,8 +155,7 @@ def cmd_write_note(args: argparse.Namespace) -> int:
     summary = StarsSummary.now(user, provider, len(repos), body)
     note = render_kbs_note(summary)
     note_path = config.kbs.note_path
-    note_path.parent.mkdir(parents=True, exist_ok=True)
-    note_path.write_text(note)
+    _atomic_write_text(note_path, note)
     print(f"Wrote KBS note -> {note_path}")
     return 0
 

@@ -55,3 +55,42 @@ def test_init_writes_packaged_config_template(tmp_path):
     text = config.read_text()
     assert "[github]" in text
     assert "timeout_seconds" in text
+
+
+def test_summarize_prunes_stale_extra_batch_files(monkeypatch, tmp_path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    stale_summary = work_dir / "batch-002.summary.md"
+    stale_prompt = work_dir / "batch-002.prompt.md"
+    stale_manifest = work_dir / "batch-002.manifest.json"
+    for p in (stale_summary, stale_prompt, stale_manifest):
+        p.write_text("stale")
+
+    config = tmp_path / "config.toml"
+    config.write_text(f"""
+[github]
+username = "alice"
+
+[agent]
+provider = "none"
+batch_size = 10
+language = "zh-CN"
+
+[kbs]
+path = "{tmp_path / 'kbs'}"
+
+[output]
+cache_dir = "{tmp_path / 'cache'}"
+work_dir = "{work_dir}"
+""".strip())
+
+    monkeypatch.setattr(
+        "stars_to_kbs.cli.GitHubStarsClient.from_env_or_gh",
+        classmethod(lambda cls, token_env="GH_TOKEN", username="": DummyGitHubClient()),
+    )
+
+    code = main(["--config", str(config), "run", "--agent", "none", "--batch-size", "10"])
+    assert code == 0
+    assert not stale_summary.exists()
+    assert not stale_prompt.exists()
+    assert not stale_manifest.exists()

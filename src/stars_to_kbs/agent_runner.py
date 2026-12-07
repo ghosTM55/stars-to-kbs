@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 from .markdown import render_fallback_summary
@@ -12,6 +13,45 @@ from .models import Repository
 
 SUPPORTED_AGENTS = {"codex", "claude", "hermes", "none"}
 DEFAULT_TIMEOUT_SECONDS = 900
+CATALOG_HEADING_RE = re.compile(r"^##\s+分类目录\s*$", re.MULTILINE)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(content)
+    tmp.replace(path)
+
+
+def _extract_stream_json_text(text: str) -> str | None:
+    """Extract final response text from Hermes `--format stream-json` JSONL output."""
+    result_text: str | None = None
+    delta_parts: list[str] = []
+    saw_event = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        event_type = payload.get("type")
+        if event_type in {"system", "text", "tool_use", "tool_result", "result"}:
+            saw_event = True
+        if event_type == "text" and isinstance(payload.get("text"), str):
+            delta_parts.append(payload["text"])
+        elif event_type == "result" and isinstance(payload.get("text"), str):
+            result_text = payload["text"]
+    if not saw_event:
+        return None
+    if result_text:
+        return result_text
+    if delta_parts:
+        return "".join(delta_parts)
+    return ""
 
 
 class AgentRunner:
@@ -30,15 +70,21 @@ class AgentRunner:
         if self.provider == "hermes":
             prompt_ref = str(prompt_path).replace('"', '\\"')
             query = f'请严格执行 @file:"{prompt_ref}" 中的任务。只输出最终 Markdown。'
-            return ["hermes", "chat", "-Q", "-q", query]
+            return ["hermes", "chat", "-Q", "--format", "stream-json", "-q", query]
         if self.provider == "none":
             return []
         raise ValueError(f"Unsupported agent provider: {self.provider}. Supported: {', '.join(sorted(SUPPORTED_AGENTS))}")
 
     def clean_output(self, text: str) -> str:
-        """Remove CLI bookkeeping lines from captured agent stdout."""
-        lines = [line for line in text.splitlines() if not line.startswith("session_id:")]
-        return "\n".join(lines).strip()
+        """Remove CLI bookkeeping lines, stream-json envelopes, and leaked tool-diff preambles."""
+        extracted = _extract_stream_json_text(text)
+        body = extracted if extracted is not None else text
+        lines = [line for line in body.splitlines() if not line.startswith("session_id:")]
+        cleaned = "\n".join(lines).strip()
+        match = CATALOG_HEADING_RE.search(cleaned)
+        if match and match.start() > 0:
+            cleaned = cleaned[match.start():].strip()
+        return cleaned
 
     def manifest_path(self, batch_name: str) -> Path:
         return self.work_dir / f"{batch_name}.manifest.json"
@@ -62,8 +108,9 @@ class AgentRunner:
         return existing == self.cache_manifest(prompt, repos)
 
     def write_manifest(self, batch_name: str, prompt: str, repos: list[Repository]) -> None:
-        self.manifest_path(batch_name).write_text(
-            json.dumps(self.cache_manifest(prompt, repos), ensure_ascii=False, indent=2) + "\n"
+        _atomic_write_text(
+            self.manifest_path(batch_name),
+            json.dumps(self.cache_manifest(prompt, repos), ensure_ascii=False, indent=2) + "\n",
         )
 
     def summarize(self, prompt: str, batch_name: str, repos: list[Repository], *, use_cache: bool = False) -> str:
@@ -79,7 +126,12 @@ class AgentRunner:
             if cached.strip():
                 return self.clean_output(cached)
 
-        prompt_path.write_text(prompt)
+        # Invalidate stale cache before invoking the CLI so an old summary file can never
+        # shadow fresh stdout output (e.g. Hermes/Claude write to stdout, not output_path).
+        output_path.unlink(missing_ok=True)
+        self.manifest_path(batch_name).unlink(missing_ok=True)
+
+        _atomic_write_text(prompt_path, prompt)
 
         cmd = self.build_command(prompt_path, output_path)
         stdin = prompt if self.provider in {"codex", "claude"} else None
@@ -103,11 +155,12 @@ class AgentRunner:
         output_text = output_path.read_text() if output_path.exists() else ""
         if output_text.strip():
             cleaned = self.clean_output(output_text)
-            self.write_manifest(batch_name, prompt, repos)
-            return cleaned
+        else:
+            cleaned = self.clean_output(result.stdout or "")
 
-        cleaned = self.clean_output(result.stdout or "")
-        if cleaned:
-            output_path.write_text(cleaned)
-            self.write_manifest(batch_name, prompt, repos)
+        if not cleaned:
+            raise RuntimeError(f"{self.provider} returned empty output for {batch_name}")
+
+        _atomic_write_text(output_path, cleaned)
+        self.write_manifest(batch_name, prompt, repos)
         return cleaned
