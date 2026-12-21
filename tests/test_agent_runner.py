@@ -7,7 +7,13 @@ import pytest
 from stars_to_kbs.agent_runner import run_agent
 
 
-@pytest.mark.parametrize("provider", ["codex", "hermes", "claude"])
+def test_claude_rejected_before_launch(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected CLI launch"))
+    with pytest.raises(ValueError, match="Unsupported agent"):
+        run_agent("claude", "prompt", 10, "GH_TOKEN")
+
+
+@pytest.mark.parametrize("provider", ["codex", "hermes"])
 def test_adapter_contract(provider, monkeypatch):
     for key in ("GH_TOKEN", "GITHUB_TOKEN", "CUSTOM_TOKEN"):
         monkeypatch.setenv(key, "secret")
@@ -25,13 +31,9 @@ def test_adapter_contract(provider, monkeypatch):
             )
         else:
             assert kwargs["input"] == "prompt"
-            if provider == "codex":
-                assert cmd[-1] == "-" and "read-only" in cmd and "--skip-git-repo-check" in cmd
-                Path(cmd[cmd.index("-o") + 1]).write_text("[1]")
-                stdout = "[2]"
-            else:
-                assert "-p" in cmd
-                stdout = "```json\n[1]\n```"
+            assert cmd[-1] == "-" and "read-only" in cmd and "--skip-git-repo-check" in cmd
+            Path(cmd[cmd.index("-o") + 1]).write_text("```json\n[1]\n```")
+            stdout = "[2]"
         return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
 
     monkeypatch.setattr(subprocess, "run", fake_run)

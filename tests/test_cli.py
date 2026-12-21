@@ -23,6 +23,17 @@ def test_init_uses_packaged_template(tmp_path):
     assert config.read_text() == "keep me"
 
 
+def test_reject_claude_flag_and_config_before_fetch(cli, capsys, calls):
+    with pytest.raises(SystemExit) as exc:
+        cli("run", "--agent", "claude")
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+    Path("config.toml").write_text('[agent]\nprovider = "Claude"\n')
+    assert cli("run") == 1
+    assert "agent.provider" in capsys.readouterr().err
+    assert not calls and not CACHE.exists()
+
+
 def test_preview_and_sample_leave_production_untouched(cli, snapshot):
     assert cli("run", "--agent", "none") == 0
     assert "total_repos: 2" in NOTE.read_text()
@@ -71,7 +82,7 @@ def test_stages_reject_missing_stale_and_modified_content(cli, snapshot):
     assert cli("fetch") == 0
     assert cli("merge", "--batch-summaries", "absent.md") == 1
     assert cli("summarize") == 0
-    assert cli("merge", "--agent", "claude") == 1
+    assert cli("merge", "--agent", "codex") == 1
     assert cli("merge") == 0
     assert cli("validate") == 0
     SUMMARY.write_text(SUMMARY.read_text().replace("Tool 2", "Forged text"))
@@ -193,7 +204,7 @@ def test_corrupt_cache_and_changes_invalidate_only_affected_items(cli, snapshot,
     snapshot.repos[1] = replace(snapshot.repos[1], description="Changed")
     assert cli("run", "--agent", "codex") == 0
     assert calls[-1] == ["2"]
-    assert cli("run", "--agent", "claude") == 0
+    assert cli("run", "--agent", "hermes") == 0
     assert calls[-1] == ["1", "2"]
 
 

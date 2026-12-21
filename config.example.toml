@@ -8,7 +8,7 @@ include_readme = false
 max_repos = 0
 
 [agent]
-# Choose none, codex, claude or hermes.
+# Choose none, codex or hermes.
 provider = "none"
 language = "zh-CN"
 batch_size = 20

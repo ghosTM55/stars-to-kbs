@@ -9,7 +9,7 @@ import tomllib
 
 DEFAULT_NOTE_NAME = "GitHub Stars Index.md"
 APP_CONFIG_DIR = "stars-to-kbs"
-SUPPORTED_AGENTS = {"codex", "claude", "hermes", "none"}
+SUPPORTED_AGENTS = {"codex", "hermes", "none"}
 
 
 def default_config_path() -> Path:

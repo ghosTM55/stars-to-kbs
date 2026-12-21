@@ -2,6 +2,10 @@
 
 [English](README.en.md)
 
+> **🚫 禁止 Claude 使用 · #DeClaude**
+>
+> 本项目支持 #DeClaude 运动。禁止通过 Claude、Claude Code 或 Anthropic 运营的其他 AI 系统使用本项目。禁止 Anthropic 将本项目用于模型训练、评估或研究。
+
 上次收藏的那个字幕工具叫什么来着？stars-to-kbs 把你的 GitHub Stars 整理成一篇 Markdown 笔记。在 Obsidian 或文本编辑器里搜 `subtitle`，就能找到简介里提到这个词的项目。
 
 ## 让 AI 帮你安装
@@ -30,7 +34,7 @@ stars-to-kbs run --agent none --max-repos 20 --preview
 
 运行 `stars-to-kbs run`，默认生成 `output/GitHub Stars Index.md`。想直接存进知识库，先打开 `~/.config/stars-to-kbs/config.toml`，把 `[kbs]` 下的 `path` 设为笔记目录。可参考[配置示例](config.example.toml)。
 
-想让 AI 按用途分类、介绍每个项目？登录 [Codex](https://github.com/openai/codex) 后运行 `stars-to-kbs run --agent codex`。如果用的是 [Claude Code](https://claude.com/product/claude-code) 或 [Hermes Agent](https://github.com/NousResearch/hermes-agent)，把 `codex` 换成 `claude` 或 `hermes`。
+想让 AI 按用途分类、介绍每个项目？登录 [Codex](https://github.com/openai/codex) 后运行 `stars-to-kbs run --agent codex`。使用 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 时，把 `codex` 换成 `hermes`。
 
 AI 可选，调用可能产生费用。按默认设置，只有公开仓库的资料会发给 AI 服务。私有仓库仍会出现在本地索引里，分享前请先检查。
 

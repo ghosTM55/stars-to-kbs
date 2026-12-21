@@ -34,8 +34,6 @@ def run_agent(provider: str, prompt: str, timeout: float, token_env: str) -> lis
         output = Path(directory) / "result.json"
         if provider == "codex":
             cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-o", str(output), "-"]
-        elif provider == "claude":
-            cmd = ["claude", "-p", "--tools", ""]
         elif provider == "hermes":
             source = Path(directory) / "task.txt"
             source.write_text(prompt, encoding="utf-8")
@@ -65,10 +63,9 @@ def run_agent(provider: str, prompt: str, timeout: float, token_env: str) -> lis
                 f"{provider} exited with code {result.returncode}. Check CLI sign-in and model settings"
             )
 
-        text = result.stdout
         if provider == "hermes":
-            text = hermes_result(text)
-        elif provider == "codex":
+            text = hermes_result(result.stdout)
+        else:
             if not output.exists():
                 raise RetryableAgentError("Codex did not write a final response")
             text = output.read_text(encoding="utf-8")
