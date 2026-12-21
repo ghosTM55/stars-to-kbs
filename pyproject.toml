@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stars-to-kbs"
-version = "0.1.0"
-description = "Organize GitHub starred repositories into a personal KBS note using local AI CLIs."
+dynamic = ["version"]
+description = "Turn GitHub stars into a searchable Markdown index, with optional AI summaries."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "PolyForm Noncommercial License 1.0.0" }
@@ -17,6 +17,9 @@ dev = ["pytest>=8.0", "ruff>=0.6", "build>=1.2"]
 
 [project.scripts]
 stars-to-kbs = "stars_to_kbs.cli:main"
+
+[tool.hatch.version]
+path = "src/stars_to_kbs/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/stars_to_kbs"]

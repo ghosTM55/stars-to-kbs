@@ -1,28 +1,28 @@
 [github]
-# GitHub username whose authenticated stars should be fetched.
-username = "YOUR_GITHUB_USERNAME"
-
-# Environment variable containing a GitHub token. If unset, the CLI can fall back to `gh auth token`.
+# Optional safeguard. If set, must match the authenticated GitHub account.
+username = ""
 token_env = "GH_TOKEN"
-
-# Set to true to fetch README excerpts. This is slower and sends more repo text to the selected agent.
+# Fetch excerpts for repositories missing descriptions or topics.
 include_readme = false
-
-# 0 means all starred repositories.
+# 0 fetches all stars. A positive limit always produces a preview.
 max_repos = 0
 
 [agent]
-# Supported: codex, claude, hermes, none
-provider = "codex"
-batch_size = 20
+# Choose none, codex, claude or hermes.
+provider = "none"
 language = "zh-CN"
-# Max seconds to wait for each AI CLI call before failing.
+batch_size = 20
 timeout_seconds = 900
+# Extra attempts per failed batch (0–5). Set to 0 to disable retries.
+max_retries = 2
+# Allow non-public repositories and those with unknown visibility to reach the agent.
+include_private = false
+# Change this label after switching models to start a new summary cache.
+cache_tag = ""
 
 [kbs]
-# Absolute path to a directory or a final markdown file in your personal KBS.
-# If this points to a directory, the tool writes `GitHub Stars Index.md` inside it.
-path = "/absolute/path/to/your/Obsidian/Personal Notes"
+# A directory or a Markdown file. Relative paths use the current working directory.
+path = "output"
 
 [output]
 cache_dir = ".cache"

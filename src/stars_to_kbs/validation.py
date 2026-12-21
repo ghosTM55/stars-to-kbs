@@ -1,6 +1,4 @@
-"""Validate generated Markdown summaries against fetched repositories."""
-
-from __future__ import annotations
+"""Match actual Markdown records to the source snapshot."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -8,64 +6,76 @@ import re
 
 from .models import Repository
 
-REPO_HEADING_RE = re.compile(r"^####\s+([^\n#]+?)\s*$", re.MULTILINE)
 
-
-@dataclass(slots=True)
+@dataclass
 class ValidationResult:
-    expected: list[str]
-    present: list[str]
+    expected: int
+    present: int
     missing: list[str]
     extra: list[str]
     duplicates: list[str]
+    invalid: list[str]
 
     @property
     def passed(self) -> bool:
-        return not self.missing and not self.extra and not self.duplicates
+        return not (self.missing or self.extra or self.duplicates or self.invalid)
 
     def report(self) -> str:
-        lines = [
-            f"Expected repositories: {len(self.expected)}",
-            f"Repository headings: {len(self.present)}",
-            f"Unique headings: {len(set(self.present))}",
-        ]
-        if self.missing:
-            lines.append("Missing repositories:")
-            lines.extend(f"- {name}" for name in self.missing)
-        if self.extra:
-            lines.append("Unexpected repositories:")
-            lines.extend(f"- {name}" for name in self.extra)
-        if self.duplicates:
-            lines.append("Duplicate repositories:")
-            lines.extend(f"- {name}" for name in self.duplicates)
+        lines = [f"Expected repositories: {self.expected}", f"Repository headings: {self.present}"]
+        for label, names in (
+            ("Missing", self.missing),
+            ("Unexpected", self.extra),
+            ("Duplicate", self.duplicates),
+            ("Invalid entry", self.invalid),
+        ):
+            if names:
+                lines.append(f"{label}: " + ", ".join(names[:10]))
         lines.append("Validation: PASS" if self.passed else "Validation: FAIL")
         return "\n".join(lines)
 
 
-def extract_repo_headings(markdown: str) -> list[str]:
-    """Extract `#### owner/repo` headings from a generated Markdown summary."""
-    return [match.group(1).strip() for match in REPO_HEADING_RE.finditer(markdown)]
-
-
-def expected_repo_names(repos: list[Repository]) -> list[str]:
-    """Return unique repository full names while preserving input order."""
-    seen: set[str] = set()
-    names: list[str] = []
-    for repo in repos:
-        if repo.full_name not in seen:
-            seen.add(repo.full_name)
-            names.append(repo.full_name)
-    return names
-
-
 def validate_summary(repos: list[Repository], markdown: str) -> ValidationResult:
-    """Check that every fetched repo appears exactly once in the Markdown output."""
-    expected = expected_repo_names(repos)
-    present = extract_repo_headings(markdown)
-    expected_set = set(expected)
-    present_set = set(present)
-    counts = Counter(present)
-    duplicates = sorted(name for name, count in counts.items() if count > 1)
-    missing = [name for name in expected if name not in present_set]
-    extra = sorted(name for name in present_set if name not in expected_set)
-    return ValidationResult(expected, present, missing, extra, duplicates)
+    expected = {r.full_name: r for r in repos}
+    blocks = re.split(r"^####[ \t]+", markdown, flags=re.M)[1:]
+    seen = Counter()
+    invalid = []
+    if not markdown.startswith(("## 分类目录\n", "## Categories\n")) or re.search(
+        r"^\s*(```|~~~)", markdown, re.M
+    ):
+        invalid.append("invalid index structure")
+    for block in blocks:
+        lines = block.splitlines()
+        name = lines[0].strip() if lines else ""
+        seen[name] += 1
+        if repo := expected.get(name):
+            facts = [line.replace("：", ": ", 1) for line in lines[1:3]]
+            if facts != [f"- GitHub: {repo.html_url}", f"- Stars: {repo.stars:,}"]:
+                invalid.append(name)
+                continue
+            details = lines[3:]
+            if repo.archived and details and details[0] in {"- Archived", "- 已归档"}:
+                details = details[1:]
+            fields = []
+            for line in details:
+                if not line:
+                    break
+                parts = re.split(r"：|: ", line, maxsplit=1)
+                if len(parts) != 2 or not parts[1].strip():
+                    invalid.append(name)
+                    break
+                fields.append(parts[0])
+            if fields not in (
+                ["- 简介"],
+                ["- Description"],
+                ["- 一句话总结", "- 为什么值得关注", "- 适合用途"],
+                ["- Summary", "- Why it matters", "- Use case"],
+            ):
+                invalid.append(name)
+    return ValidationResult(
+        len(repos),
+        len(blocks),
+        sorted(expected.keys() - seen.keys()),
+        sorted(seen.keys() - expected.keys()),
+        sorted(k for k, count in seen.items() if count > 1),
+        invalid,
+    )

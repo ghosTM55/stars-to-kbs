@@ -1,166 +1,83 @@
-"""Run local AI CLI tools for summarization."""
+"""Local agent adapters. Only the final response crosses the process boundary."""
 
-from __future__ import annotations
-
-import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
-
-from .markdown import render_fallback_summary
-from .models import Repository
-
-SUPPORTED_AGENTS = {"codex", "claude", "hermes", "none"}
-DEFAULT_TIMEOUT_SECONDS = 900
-CATALOG_HEADING_RE = re.compile(r"^##\s+分类目录\s*$", re.MULTILINE)
+import tempfile
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(content)
-    tmp.replace(path)
+class RetryableAgentError(RuntimeError):
+    """The agent may recover if the same batch is sent again."""
 
 
-def _extract_stream_json_text(text: str) -> str | None:
-    """Extract final response text from Hermes `--format stream-json` JSONL output."""
-    result_text: str | None = None
-    delta_parts: list[str] = []
-    saw_event = False
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or not line.startswith("{"):
-            continue
+def hermes_result(stream: str) -> str:
+    for line in reversed(stream.splitlines()):
         try:
-            payload = json.loads(line)
+            event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(payload, dict):
-            continue
-        event_type = payload.get("type")
-        if event_type in {"system", "text", "tool_use", "tool_result", "result"}:
-            saw_event = True
-        if event_type == "text" and isinstance(payload.get("text"), str):
-            delta_parts.append(payload["text"])
-        elif event_type == "result" and isinstance(payload.get("text"), str):
-            result_text = payload["text"]
-    if not saw_event:
-        return None
-    if result_text:
-        return result_text
-    if delta_parts:
-        return "".join(delta_parts)
-    return ""
+        if isinstance(event, dict) and event.get("type") == "result":
+            if event.get("exit_code") == 0 and isinstance(event.get("text"), str):
+                return event["text"]
+            break
+    raise RetryableAgentError("Hermes did not return a successful final result")
 
 
-class AgentRunner:
-    def __init__(self, provider: str, work_dir: str | Path, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS):
-        self.provider = provider.lower()
-        self.work_dir = Path(work_dir)
-        self.timeout_seconds = timeout_seconds
-        self.work_dir.mkdir(parents=True, exist_ok=True)
+def run_agent(provider: str, prompt: str, timeout: float, token_env: str) -> list:
+    env = os.environ.copy()
+    for name in {"GH_TOKEN", "GITHUB_TOKEN", token_env}:
+        env.pop(name, None)
 
-    def build_command(self, prompt_path: Path, output_path: Path) -> list[str]:
-        """Build an argv-safe command for the configured local AI CLI."""
-        if self.provider == "codex":
-            return ["codex", "exec", "--skip-git-repo-check", "-o", str(output_path), "-"]
-        if self.provider == "claude":
-            return ["claude", "-p"]
-        if self.provider == "hermes":
-            prompt_ref = str(prompt_path).replace('"', '\\"')
-            query = f'请严格执行 @file:"{prompt_ref}" 中的任务。只输出最终 Markdown。'
-            return ["hermes", "chat", "-Q", "--format", "stream-json", "-q", query]
-        if self.provider == "none":
-            return []
-        raise ValueError(f"Unsupported agent provider: {self.provider}. Supported: {', '.join(sorted(SUPPORTED_AGENTS))}")
-
-    def clean_output(self, text: str) -> str:
-        """Remove CLI bookkeeping lines, stream-json envelopes, and leaked tool-diff preambles."""
-        extracted = _extract_stream_json_text(text)
-        body = extracted if extracted is not None else text
-        lines = [line for line in body.splitlines() if not line.startswith("session_id:")]
-        cleaned = "\n".join(lines).strip()
-        match = CATALOG_HEADING_RE.search(cleaned)
-        if match and match.start() > 0:
-            cleaned = cleaned[match.start():].strip()
-        return cleaned
-
-    def manifest_path(self, batch_name: str) -> Path:
-        return self.work_dir / f"{batch_name}.manifest.json"
-
-    def cache_manifest(self, prompt: str, repos: list[Repository]) -> dict[str, object]:
-        return {
-            "version": 1,
-            "provider": self.provider,
-            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-            "repo_full_names": [repo.full_name for repo in repos],
-        }
-
-    def cache_matches(self, batch_name: str, prompt: str, repos: list[Repository]) -> bool:
-        path = self.manifest_path(batch_name)
-        if not path.exists():
-            return False
-        try:
-            existing = json.loads(path.read_text())
-        except json.JSONDecodeError:
-            return False
-        return existing == self.cache_manifest(prompt, repos)
-
-    def write_manifest(self, batch_name: str, prompt: str, repos: list[Repository]) -> None:
-        _atomic_write_text(
-            self.manifest_path(batch_name),
-            json.dumps(self.cache_manifest(prompt, repos), ensure_ascii=False, indent=2) + "\n",
-        )
-
-    def summarize(self, prompt: str, batch_name: str, repos: list[Repository], *, use_cache: bool = False) -> str:
-        """Run one agent prompt, optionally reusing a matching cached output file."""
-        if self.provider == "none":
-            return render_fallback_summary(repos)
-
-        prompt_path = self.work_dir / f"{batch_name}.prompt.md"
-        output_path = self.work_dir / f"{batch_name}.summary.md"
-
-        if use_cache and output_path.exists() and self.cache_matches(batch_name, prompt, repos):
-            cached = output_path.read_text()
-            if cached.strip():
-                return self.clean_output(cached)
-
-        # Invalidate stale cache before invoking the CLI so an old summary file can never
-        # shadow fresh stdout output (e.g. Hermes/Claude write to stdout, not output_path).
-        output_path.unlink(missing_ok=True)
-        self.manifest_path(batch_name).unlink(missing_ok=True)
-
-        _atomic_write_text(prompt_path, prompt)
-
-        cmd = self.build_command(prompt_path, output_path)
-        stdin = prompt if self.provider in {"codex", "claude"} else None
+    with tempfile.TemporaryDirectory(prefix="stars-to-kbs-") as directory:
+        output = Path(directory) / "result.json"
+        if provider == "codex":
+            cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-o", str(output), "-"]
+        elif provider == "claude":
+            cmd = ["claude", "-p", "--tools", ""]
+        elif provider == "hermes":
+            source = Path(directory) / "task.txt"
+            source.write_text(prompt, encoding="utf-8")
+            query = f'Follow the task in @file:"{source}" and return only its JSON array.'
+            cmd = ["hermes", "chat", "-Q", "--ignore-rules", "--format", "stream-json", "-q", query]
+        else:
+            raise ValueError(f"Unsupported agent: {provider}")
         try:
             result = subprocess.run(
                 cmd,
-                input=stdin,
-                text=True,
+                input="" if provider == "hermes" else prompt,
+                encoding="utf-8",
                 capture_output=True,
-                check=False,
-                timeout=self.timeout_seconds,
+                timeout=timeout,
+                cwd=directory,
+                env=env,
             )
+        except FileNotFoundError as exc:
+            raise RuntimeError(f"{provider} not found. Install the CLI or use --agent none") from exc
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"{self.provider} timed out for {batch_name} after {self.timeout_seconds} seconds"
-            ) from exc
-        if result.returncode != 0:
-            stderr = result.stderr.strip() or result.stdout.strip()
-            raise RuntimeError(f"{self.provider} failed for {batch_name}: {stderr[-2000:]}")
+            raise RetryableAgentError(f"{provider} timed out after {timeout:g}s") from exc
+        if result.returncode:
+            # Hermes may exit with 1 while the gateway restarts. Don't retry
+            # usage errors or processes terminated by a signal.
+            error = RetryableAgentError if result.returncode == 1 else RuntimeError
+            raise error(
+                f"{provider} exited with code {result.returncode}. Check CLI sign-in and model settings"
+            )
 
-        output_text = output_path.read_text() if output_path.exists() else ""
-        if output_text.strip():
-            cleaned = self.clean_output(output_text)
-        else:
-            cleaned = self.clean_output(result.stdout or "")
-
-        if not cleaned:
-            raise RuntimeError(f"{self.provider} returned empty output for {batch_name}")
-
-        _atomic_write_text(output_path, cleaned)
-        self.write_manifest(batch_name, prompt, repos)
-        return cleaned
+        text = result.stdout
+        if provider == "hermes":
+            text = hermes_result(text)
+        elif provider == "codex":
+            if not output.exists():
+                raise RetryableAgentError("Codex did not write a final response")
+            text = output.read_text(encoding="utf-8")
+        text = text.strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S | re.I)
+        try:
+            rows = json.loads(fenced[1] if fenced else text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{provider} returned invalid or incomplete JSON") from exc
+        if not isinstance(rows, list):
+            raise ValueError(f"{provider} must return a JSON array")
+        return rows
